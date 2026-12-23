@@ -83,11 +83,13 @@ console.log('Status parser checks passed');
   return null;
  };
  const window = {location:{hash:''},addEventListener(){},removeEventListener(){}};
- let routeCalls=0;
- const rpc = {declare: ({method}) => async () => {
+ let routeCalls=0,actionCalls=[],watchdogCalls=0;
+ const rpc = {declare: ({method}) => async (...args) => {
   if(method === 'interface_routes'){routeCalls++;return {ok:true,ipv4:'192.168.2.0/24 via 192.168.31.1 dev tdmhome proto bird metric 32',ipv6:'fd06:b4d2:9753:1::/64 via fe80::1 dev tdmhome metric 32'};}
-  if(method === 'status')return {protocols:bgp,peers:[{name:'tdmhome',label:'Home',asn:'4242421044',iface:'tdmhome',kind:'ibgp',ipv4:'1',ipv6:'1',zone:'vpn',wg:'interface: tdmhome'}],roa:'尚无更新记录'};
+  if(method === 'status')return {protocols:bgp,peers:[{name:'tdmhome',label:'Home',asn:'4242421044',location:'sha1',iface:'tdmhome',kind:'ibgp',enabled:'1',watchdog:'1',ipv4:'1',ipv6:'1',zone:'vpn',wg:'interface: tdmhome'}],roa:'尚无更新记录',watchdog:'2026-12-22T13:00:00Z checked=1 healthy=1 restarted=0 skipped=0 failed=0',watchdog_auto:'1',watchdog_interval:'5'};
   if(method === 'detail')return {bgp:bgp.split('other      BGP        ---        start  00:40:00.000  Active Socket: Connection refused\n').join(''),wg:'interface: tdmhome\n  listening port: 36502\npeer: remote=\n  endpoint: [2001:db8::1]:11452\n'};
+  if(method === 'action'){actionCalls.push(args);return {ok:true,message:'ACTION OK: '+args.join(':')};}
+  if(method === 'watchdog'){watchdogCalls++;return {ok:true,message:'WATCHDOG OK'};}
   return {ok:true};
  }};
  let pollRegistrations=0;
@@ -99,6 +101,10 @@ console.log('Status parser checks passed');
  const refresh=()=>find(root,n=>n.tag==='button'&&n.children==='刷新状态').attrs.click();
  await refresh();
  assert(flatten(root).includes('Established'));
+ assert(flatten(root).includes('自动检测已启用（每 5 分钟）'));
+ await find(root,n=>n.tag==='button'&&n.children==='立即检测断连').attrs.click();
+ assert.equal(watchdogCalls,1);
+ assert(flatten(root).includes('WATCHDOG OK'));
  const link = find(root,n=>n.tag === 'a' && n.attrs.href === '#connection=tdmhome');
  assert(link);
  link.attrs.click({preventDefault(){}});
@@ -110,7 +116,13 @@ console.log('Status parser checks passed');
  assert(flatten(root).includes('返回连接列表'));
  assert(flatten(root).includes('vpn'));
  assert(flatten(root).includes('iBGP'));
+ assert(flatten(root).includes('断连自动重启 WG'));
+ assert(flatten(root).includes('sha1'));
  assert(!flatten(root).includes('每 10 秒'));
+ await find(root,n=>n.tag==='button'&&n.children==='重启 WireGuard').attrs.click();
+ await find(root,n=>n.tag==='button'&&n.children==='重启 BGP').attrs.click();
+ assert.deepEqual(actionCalls,[['tdmhome','restart_wg'],['tdmhome','restart_bgp']]);
+ assert(flatten(root).includes('ACTION OK: tdmhome:restart_bgp'));
  assert.equal(routeCalls,0);
  await find(root,n=>n.tag==='button'&&n.children==='查询接口路由').attrs.click();
  assert.equal(routeCalls,1);

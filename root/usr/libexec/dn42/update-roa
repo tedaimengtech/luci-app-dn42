@@ -33,14 +33,15 @@ protocol static { roa4 { table dn42_roa; }; include "$task_tmp/v4.conf"; }
 protocol static { roa6 { table dn42_roa_v6; }; include "$task_tmp/v6.conf"; }
 EOF
 bird -p -c "$task_tmp/check.conf"
-if cmp -s "$task_tmp/v4.conf" /etc/bird/dn42_roa.conf && cmp -s "$task_tmp/v6.conf" /etc/bird/dn42_roa_v6.conf; then
+if [ -f /etc/bird/dn42_roa.conf ] && [ -f /etc/bird/dn42_roa_v6.conf ] && cmp -s "$task_tmp/v4.conf" /etc/bird/dn42_roa.conf && cmp -s "$task_tmp/v6.conf" /etc/bird/dn42_roa_v6.conf; then
  echo 'ROA 无变化';date -u '+%Y-%m-%dT%H:%M:%SZ unchanged' > /etc/bird/.dn42-roa-last;exit 0
 fi
-cp /etc/bird/dn42_roa.conf "$task_tmp/old4"
-cp /etc/bird/dn42_roa_v6.conf "$task_tmp/old6"
+had4=0; had6=0
+[ -f /etc/bird/dn42_roa.conf ] && { cp /etc/bird/dn42_roa.conf "$task_tmp/old4"; had4=1; }
+[ -f /etc/bird/dn42_roa_v6.conf ] && { cp /etc/bird/dn42_roa_v6.conf "$task_tmp/old6"; had6=1; }
 restore() {
- cp "$task_tmp/old4" /etc/bird/dn42_roa.conf
- cp "$task_tmp/old6" /etc/bird/dn42_roa_v6.conf
+ if [ "$had4" = 1 ]; then cp "$task_tmp/old4" /etc/bird/dn42_roa.conf; else rm -f /etc/bird/dn42_roa.conf; fi
+ if [ "$had6" = 1 ]; then cp "$task_tmp/old6" /etc/bird/dn42_roa_v6.conf; else rm -f /etc/bird/dn42_roa_v6.conf; fi
  installed=0
  birdc configure || true
 }

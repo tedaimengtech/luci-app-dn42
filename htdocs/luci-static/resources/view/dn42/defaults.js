@@ -10,6 +10,7 @@ return view.extend({
   var s=m.section(form.NamedSection,'defaults','defaults');s.addremove=false;
   function field(type,key,title,def,datatype){var o=s.option(type,key,title);if(def!==undefined)o.default=def;if(datatype)o.datatype=datatype;if(type===form.Flag)o.rmempty=false;return o;}
   field(form.Flag,'enabled','启用','1');
+  field(form.Flag,'watchdog','断连自动重启 WireGuard','1');
   field(form.Value,'asn','远端 ASN',undefined,'uinteger');
   var o=field(form.ListValue,'kind','类型','ebgp');o.value('ebgp','eBGP');o.value('ibgp','iBGP');
   o=field(form.Value,'private_key','本地私钥（留空自动生成）');o.password=true;

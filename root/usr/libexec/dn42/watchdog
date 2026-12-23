@@ -1,0 +1,203 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+force=0
+while [ $# -gt 0 ]; do
+ case "$1" in
+  --force) force=1 ;;
+  *) echo "未知参数: $1" >&2; exit 1 ;;
+ esac
+ shift
+done
+
+lock=/var/lock/dn42-watchdog
+luci_lock=/var/lock/dn42-luci
+state_dir=/tmp/dn42-watchdog-state
+log_file=/tmp/dn42-watchdog.log
+result_file=/tmp/dn42-watchdog-result
+
+mkdir -p /var/lock "$state_dir"
+mkdir "$lock" 2>/dev/null || { echo '断连检测正在运行'; exit 1; }
+luci_locked=0
+cleanup() {
+ [ "$luci_locked" = 1 ] && rmdir "$luci_lock" 2>/dev/null || true
+ rmdir "$lock" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+read_int() {
+ val=$(uci -q get "dn42.settings.$1" || true)
+ case "$val" in ''|*[!0-9]*) val="$2" ;; esac
+ if [ "$val" -lt "$3" ] || [ "$val" -gt "$4" ]; then
+  val="$2"
+ fi
+ printf '%s' "$val"
+}
+
+valid_id() {
+ case "$1" in
+  [a-zA-Z]*) ;;
+  *) return 1 ;;
+ esac
+ case "$1" in
+  *[!a-zA-Z0-9_]*) return 1 ;;
+ esac
+ [ "${#1}" -le 15 ]
+}
+
+valid_ipv6() {
+ case "$1" in
+  ''|*[!0-9a-fA-F:]*) return 1 ;;
+  *:*) return 0 ;;
+  *) return 1 ;;
+ esac
+}
+
+append_log() {
+ printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >> "$log_file"
+}
+
+trim_log() {
+ [ -f "$log_file" ] || return 0
+ tmp_log=$(mktemp /tmp/dn42-watchdog-log.XXXXXX)
+ tail -n 200 "$log_file" > "$tmp_log" 2>/dev/null && mv "$tmp_log" "$log_file" || rm -f "$tmp_log"
+}
+
+timeout=$(read_int watchdog_timeout 180 60 3600)
+cooldown=$(read_int watchdog_cooldown 300 60 86400)
+now=$(date +%s)
+protocols=$(birdc show protocols 2>/dev/null || true)
+
+is_bgp_established() {
+ printf '%s\n' "$protocols" | awk -v proto="dn42_$1" '
+  $1 == proto && $2 == "BGP" && $4 == "up" {
+   for (i = 6; i <= NF; i++) {
+    if ($i == "Established") { found = 1; exit }
+   }
+  }
+  END { exit (found ? 0 : 1) }
+ '
+}
+
+checked=0
+healthy=0
+restarted=0
+skipped=0
+failed=0
+details=''
+
+peers=$(uci -q show dn42 | sed -n 's/^dn42\.\([a-zA-Z][a-zA-Z0-9_]*\)=peer$/\1/p' || true)
+
+for name in $peers; do
+ enabled=$(uci -q get "dn42.${name}.enabled" || echo 0)
+ [ "$enabled" = 1 ] || continue
+ peer_watchdog=$(uci -q get "dn42.${name}.watchdog" || echo 1)
+ [ "$peer_watchdog" = 0 ] && continue
+ iface=$(uci -q get "dn42.${name}.iface" || true)
+ [ -n "$iface" ] || iface="$name"
+ valid_id "$iface" || continue
+ owner=$(uci -q get "network.${iface}.dn42_owner" || true)
+ [ "$owner" = "$name" ] || continue
+
+ checked=$((checked + 1))
+ reason=''
+ wg_missing=0
+ hs_out=$(wg show "$iface" latest-handshakes 2>&1) || wg_missing=1
+
+ if [ "$wg_missing" = 1 ]; then
+  reason='WireGuard 接口未运行'
+ else
+  if is_bgp_established "$name"; then
+   healthy=$((healthy + 1))
+   continue
+  fi
+  latest_hs=$(printf '%s\n' "$hs_out" | awk '
+   NF >= 2 && $2 ~ /^[0-9]+$/ { if ($2 + 0 > max) max = $2 + 0 }
+   END { print max + 0 }
+  ')
+  hs_fresh=0
+  age=0
+  if [ "$latest_hs" -gt 0 ]; then
+   age=$((now - latest_hs))
+   if [ "$age" -le "$timeout" ]; then
+    hs_fresh=1
+   fi
+  fi
+  if [ "$hs_fresh" = 1 ]; then
+   healthy=$((healthy + 1))
+   continue
+  fi
+  remote_lla=$(uci -q get "dn42.${name}.remote_lla" || true)
+  if valid_ipv6 "$remote_lla" && ping -6 -I "$iface" -c 2 -W 2 "$remote_lla" >/dev/null 2>&1; then
+   healthy=$((healthy + 1))
+   continue
+  fi
+  if [ "$latest_hs" -eq 0 ]; then
+   reason='BGP 未建立、尚无握手且 LLA 不可达'
+  else
+   reason="BGP 未建立、握手已超时 ${age}s 且 LLA 不可达"
+  fi
+ fi
+
+ last_restart=0
+ if [ -f "$state_dir/$name" ]; then
+  last_restart=$(cat "$state_dir/$name" 2>/dev/null || echo 0)
+  case "$last_restart" in ''|*[!0-9]*) last_restart=0 ;; esac
+ fi
+ if [ "$force" != 1 ] && [ "$last_restart" -gt 0 ] && [ "$now" -ge "$last_restart" ] && [ $((now - last_restart)) -lt "$cooldown" ]; then
+  skipped=$((skipped + 1))
+  msg="[$name/$iface] 检测到断连（$reason），处于冷却期跳过重启"
+  append_log "$msg"
+  details="${details}${msg}
+"
+  continue
+ fi
+
+ if [ "${DN42_HAVE_LOCK:-0}" != 1 ]; then
+  if ! mkdir "$luci_lock" 2>/dev/null; then
+   skipped=$((skipped + 1))
+   msg="[$name/$iface] 检测到断连（$reason），另一项 DN42 操作运行中，跳过重启"
+   append_log "$msg"
+   details="${details}${msg}
+"
+   continue
+  fi
+  luci_locked=1
+ fi
+
+ ifdown "$iface" >/dev/null 2>&1 || true
+ if ifup "$iface" >/dev/null 2>&1; then
+  restarted=$((restarted + 1))
+  printf '%s\n' "$now" > "$state_dir/$name"
+  msg="[$name/$iface] 检测到断连（$reason），已自动重启 WireGuard"
+  append_log "$msg"
+  logger -t dn42-watchdog "$msg" || true
+ else
+  failed=$((failed + 1))
+  msg="[$name/$iface] 检测到断连（$reason），重启 WireGuard 失败"
+  append_log "$msg"
+  logger -t dn42-watchdog "$msg" || true
+ fi
+
+ if [ "$luci_locked" = 1 ]; then
+  rmdir "$luci_lock" 2>/dev/null || true
+  luci_locked=0
+ fi
+
+ details="${details}${msg}
+"
+done
+
+summary="$(date -u +%Y-%m-%dT%H:%M:%SZ) checked=${checked} healthy=${healthy} restarted=${restarted} skipped=${skipped} failed=${failed}"
+printf '%s\n' "$summary" > "$result_file"
+append_log "完成检测：检查 ${checked}，正常 ${healthy}，重启 ${restarted}，跳过 ${skipped}，失败 ${failed}"
+trim_log
+printf '%s\n' "断连检测完成：检查 ${checked} 个连接，正常 ${healthy}，自动重启 ${restarted}，跳过 ${skipped}，失败 ${failed}"
+if [ -n "$details" ]; then
+ printf '%s' "$details"
+fi
+[ "$failed" -eq 0 ]

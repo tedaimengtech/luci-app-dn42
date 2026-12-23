@@ -24,3 +24,8 @@
 .dn42-page table.dn42-connections .th,.dn42-page table.dn42-connections .td:nth-child(-n+7){white-space:nowrap;overflow-wrap:normal}
 .dn42-page table.dn42-data .td::before{display:none}
 .dn42-page .dn42-toolbar h2{flex:1 1 240px}
+.dn42-page .dn42-create-bar{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:14px 0}
+.dn42-page .dn42-create-bar input{flex:0 1 200px;min-width:140px;margin:0}
+.dn42-page .dn42-create-bar .btn{margin:0;float:none;min-height:36px;white-space:nowrap}
+.dn42-page .dn42-name-preview{font-family:monospace;font-weight:600;padding:4px 8px;border-radius:4px;background:rgba(128,128,128,.12)}
+.dn42-page .dn42-name-invalid{font-family:inherit;font-weight:400;opacity:.75;background:transparent;padding:0}

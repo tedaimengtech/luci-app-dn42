@@ -15,7 +15,11 @@ done
 node tests/test_status.js
 node tests/test_defaults.js
 for file in root/usr/libexec/dn42/* scripts/*.sh; do
-    sh -n "$file"
+    if head -n 1 "$file" | grep -q 'bash'; then
+        bash -n "$file"
+    else
+        sh -n "$file"
+    fi
 done
 python3 - <<'PY'
 import json

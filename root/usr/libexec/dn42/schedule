@@ -3,17 +3,44 @@ set -eu
 file=/etc/crontabs/root
 mkdir -p /etc/crontabs
 touch "$file"
-if grep -v '# luci-app-dn42$' "$file" | grep -q 'update-roa';then
- echo '发现已有 ROA 定时任务，请先移除或停用旧任务，避免重复更新';exit 1
+roa_auto=$(uci -q get dn42.settings.roa_auto || echo 0)
+if [ "$roa_auto" = 1 ]; then
+ if grep -v '# luci-app-dn42$' "$file" | grep -v '^[[:space:]]*#' | grep -q 'update-roa'; then
+  echo '发现已有 ROA 定时任务，请先移除或停用旧任务，避免重复更新'; exit 1
+ fi
 fi
 minute=$(uci -q get dn42.settings.roa_minute || echo 17)
-case "$minute" in ''|*[!0-9]*) exit 1;; esac
-[ "$minute" -le 59 ]
+case "$minute" in ''|*[!0-9]*) echo 'ROA 更新分钟无效'; exit 1 ;; esac
+[ "$minute" -le 59 ] || { echo 'ROA 更新分钟必须在 0-59 之间'; exit 1; }
+
+watchdog_auto=$(uci -q get dn42.settings.watchdog_auto || echo 0)
+interval=$(uci -q get dn42.settings.watchdog_interval || echo 5)
+case "$interval" in ''|*[!0-9]*) echo '断连检测间隔无效'; exit 1 ;; esac
+[ "$interval" -ge 1 ] && [ "$interval" -le 60 ] || { echo '断连检测间隔必须在 1-60 分钟之间'; exit 1; }
+
+timeout=$(uci -q get dn42.settings.watchdog_timeout || echo 180)
+case "$timeout" in ''|*[!0-9]*) echo '握手超时秒数无效'; exit 1 ;; esac
+[ "$timeout" -ge 60 ] && [ "$timeout" -le 3600 ] || { echo '握手超时秒数必须在 60-3600 之间'; exit 1; }
+
+cooldown=$(uci -q get dn42.settings.watchdog_cooldown || echo 300)
+case "$cooldown" in ''|*[!0-9]*) echo '重启冷却秒数无效'; exit 1 ;; esac
+[ "$cooldown" -ge 60 ] && [ "$cooldown" -le 86400 ] || { echo '重启冷却秒数必须在 60-86400 之间'; exit 1; }
+
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-grep -v '# luci-app-dn42$' "$file" > "$tmp" || true
-if [ "$(uci -q get dn42.settings.roa_auto)" = 1 ];then
+grep -v '# luci-app-dn42$' "$file" | grep -v '# luci-app-dn42-watchdog$' > "$tmp" || true
+if [ "$roa_auto" = 1 ]; then
  printf '%s * * * * /usr/libexec/dn42/update-roa >> /tmp/dn42-roa.log 2>&1 # luci-app-dn42\n' "$minute" >> "$tmp"
+fi
+if [ "$watchdog_auto" = 1 ]; then
+ if [ "$interval" -eq 1 ]; then
+  cron_expr='* * * * *'
+ elif [ "$interval" -eq 60 ]; then
+  cron_expr='0 * * * *'
+ else
+  cron_expr="*/$interval * * * *"
+ fi
+ printf '%s /usr/libexec/dn42/watchdog >/dev/null 2>&1 # luci-app-dn42-watchdog\n' "$cron_expr" >> "$tmp"
 fi
 cat "$tmp" > "$file"
 /etc/init.d/cron restart
